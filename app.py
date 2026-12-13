@@ -340,7 +340,7 @@ def predict_single_mask_local(
     results = gd_processor.post_process_grounded_object_detection(
         outputs,
         input_ids=inputs.input_ids,
-        threshold=box_threshold,
+        box_threshold=box_threshold,
         text_threshold=text_threshold,
         target_sizes=[(h, w)],
     )[0]

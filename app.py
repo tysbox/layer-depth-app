@@ -1,6 +1,8 @@
 import os
 # Apple Silicon (MPS) で未対応演算があった際に自動でCPUへフォールバックさせクラッシュを防ぐ
 os.environ["PYTORCH_ENABLE_MPS_FALLBACK"] = "1"
+# OpenCV の EXR (OpenEXR) サポートを有効化（import cv2 より前に設定必須）
+os.environ.setdefault("OPENCV_IO_ENABLE_OPENEXR", "1")
 
 import io
 import json
@@ -42,6 +44,7 @@ from transformers import (
 from depth_engine import (
     DEFAULT_DEPTH_MODEL_ID,
     build_layer_depth_bundle,
+    encode_depth_exr_bytes,
     load_depth_model,
     make_depth_preview_u8,
     predict_depth_f32,
@@ -778,6 +781,18 @@ with col_right:
 
     if is_depth_mode:
         with st.expander("デプスマップ出力設定（Depth Anything V2 Large）", expanded=True):
+            depth_out_format = st.selectbox(
+                "デプス出力形式（カラーレイヤーとは独立）",
+                options=[
+                    "カラー出力形式と同じ",
+                    "32-bit EXR (Linear / Blender・Relief向け)",
+                    "16-bit EXR (Linear / 軽量)",
+                    "16-bit PNG",
+                    "16-bit TIFF",
+                ],
+                index=0,
+                help="EXRはBlenderやレリーフ系ツール向けのLinear 32/16-bit Float出力です。「カラー出力形式と同じ」は従来動作（出力フォーマット・ビット深度に連動）です。",
+            )
             invert_depth = st.checkbox(
                 "深度の極性を反転（手前＝黒 / 奥＝白）",
                 value=False,
@@ -895,6 +910,21 @@ with col_center:
                     progress.progress(0.94, text="レイヤー別デプスマップ（透過RGBA＆領域内フル階調）を生成中...")
                     depth_bundle = build_layer_depth_bundle(depth_f32, exclusive_layers)
 
+            # デプス出力形式の解決（カラーレイヤー形式とは独立）
+            depth_fmt = out_format  # デフォルト: カラー出力形式と同じ（従来動作）
+            depth_exr_bits = 32
+            if is_depth_mode:
+                if depth_out_format == "32-bit EXR (Linear / Blender・Relief向け)":
+                    depth_fmt = "EXR"
+                    depth_exr_bits = 32
+                elif depth_out_format == "16-bit EXR (Linear / 軽量)":
+                    depth_fmt = "EXR"
+                    depth_exr_bits = 16
+                elif depth_out_format == "16-bit PNG":
+                    depth_fmt = "16-bit PNG"
+                elif depth_out_format == "16-bit TIFF":
+                    depth_fmt = "16-bit TIFF"
+
             # ファイル書き出し＆ZIP梱包
             zip_buf = io.BytesIO()
             saved_paths = []
@@ -918,7 +948,10 @@ with col_center:
 
                 # 全体デプスマップ（モードA・B）
                 if is_depth_mode and export_global_depth and depth_f32 is not None:
-                    d_bytes, d_ext = encode_mask_bytes(depth_f32, out_format)
+                    if depth_fmt == "EXR":
+                        d_bytes, d_ext = encode_depth_exr_bytes(depth_f32, bit_depth=depth_exr_bits)
+                    else:
+                        d_bytes, d_ext = encode_mask_bytes(depth_f32, depth_fmt)
                     d_fname = f"{stem_name}_depth{d_ext}"
                     zf.writestr(d_fname, d_bytes)
                     if target_dir is not None:
@@ -976,7 +1009,10 @@ with col_center:
                         )
 
                         if export_layer_depth_rgba:
-                            rgba_bytes, rgba_ext = encode_rgba_bytes(depth_rgb_16, alpha_f32, out_format)
+                            if depth_fmt == "EXR":
+                                rgba_bytes, rgba_ext = encode_depth_exr_bytes(depth_f32, alpha_f32=alpha_f32, bit_depth=depth_exr_bits)
+                            else:
+                                rgba_bytes, rgba_ext = encode_rgba_bytes(depth_rgb_16, alpha_f32, depth_fmt)
                             d_rgba_name = f"depth_layers/{prefix}_depth_rgba{rgba_ext}"
                             zf.writestr(d_rgba_name, rgba_bytes)
                             if d_layer_dir is not None:
@@ -986,7 +1022,10 @@ with col_center:
                             )
 
                         if export_layer_depth_local:
-                            local_bytes, local_ext = encode_mask_bytes(local_d_f32, out_format)
+                            if depth_fmt == "EXR":
+                                local_bytes, local_ext = encode_depth_exr_bytes(local_d_f32, bit_depth=depth_exr_bits)
+                            else:
+                                local_bytes, local_ext = encode_mask_bytes(local_d_f32, depth_fmt)
                             d_local_name = f"depth_layers/{prefix}_depth_local{local_ext}"
                             zf.writestr(d_local_name, local_bytes)
                             if d_layer_dir is not None:

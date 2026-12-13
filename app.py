@@ -5,6 +5,7 @@ os.environ["PYTORCH_ENABLE_MPS_FALLBACK"] = "1"
 os.environ.setdefault("OPENCV_IO_ENABLE_OPENEXR", "1")
 
 import io
+import inspect
 import json
 import re
 import zipfile
@@ -337,12 +338,19 @@ def predict_single_mask_local(
     with torch.no_grad():
         outputs = gd_model(**inputs)
 
-    results = gd_processor.post_process_grounded_object_detection(
+    post_process = gd_processor.post_process_grounded_object_detection
+    post_process_params = inspect.signature(post_process).parameters
+    box_threshold_param = (
+        "box_threshold" if "box_threshold" in post_process_params else "threshold"
+    )
+    results = post_process(
         outputs,
         input_ids=inputs.input_ids,
-        box_threshold=box_threshold,
-        text_threshold=text_threshold,
-        target_sizes=[(h, w)],
+        **{
+            box_threshold_param: box_threshold,
+            "text_threshold": text_threshold,
+            "target_sizes": [(h, w)],
+        },
     )[0]
 
     boxes = results["boxes"]

@@ -41,6 +41,10 @@ DEPTH_ENGINE_SOURCE="$RESOURCE_DIR/depth_engine.py"
 [[ -f "$WORKSPACE_DIR/depth_engine.py" ]] && DEPTH_ENGINE_SOURCE="$WORKSPACE_DIR/depth_engine.py"
 copy_if_newer "$DEPTH_ENGINE_SOURCE" "$SUPPORT_DIR/depth_engine.py"
 
+UI_THEME_SOURCE="$RESOURCE_DIR/ui_theme.py"
+[[ -f "$WORKSPACE_DIR/ui_theme.py" ]] && UI_THEME_SOURCE="$WORKSPACE_DIR/ui_theme.py"
+copy_if_newer "$UI_THEME_SOURCE" "$SUPPORT_DIR/ui_theme.py"
+
 copy_if_newer "$RESOURCE_DIR/requirements.txt" "$SUPPORT_DIR/requirements.txt"
 copy_if_newer "$RESOURCE_DIR/presets.json" "$SUPPORT_DIR/presets.json"
 

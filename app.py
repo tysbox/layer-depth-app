@@ -43,11 +43,21 @@ from transformers import (
 
 from depth_engine import (
     DEFAULT_DEPTH_MODEL_ID,
+    DEPTH_MODEL_OPTIONS,
+    apply_relief_accentuation,
     build_layer_depth_bundle,
     encode_depth_exr_bytes,
+    load_depth_file_f32,
     load_depth_model,
     make_depth_preview_u8,
     predict_depth_f32,
+    predict_depth_tiled_f32,
+)
+
+from ui_theme import (
+    inject_pro_studio_css,
+    render_before_after_viewer,
+    render_studio_header,
 )
 
 # ==========================================
@@ -288,9 +298,28 @@ def load_local_models(sam_variant: str):
     return gd_processor, gd_model, sam_processor, sam_model, device
 
 
-@st.cache_resource(show_spinner="Depth Anything V2 Large を読み込み中（初回のみダウンロード）...")
+@st.cache_resource(show_spinner="深度推定モデルを読み込み中（初回のみダウンロード）...")
 def get_cached_depth_model(model_id: str = DEFAULT_DEPTH_MODEL_ID):
     return load_depth_model(model_id=model_id)
+
+
+def resolve_depth_preset(depth_sculpt_preset: str):
+    """
+    Relief前提の立体感デプスプリセット名から
+    (grid_divisions, edge_snap, micro_detail_strength, detail_gain) を返す。
+    """
+    if depth_sculpt_preset.startswith("高精細タイル彫刻 2x2"):
+        return 2, True, 0.04, 1.20
+    if depth_sculpt_preset.startswith("超高精細タイル彫刻 3x3"):
+        return 3, True, 0.10, 1.30
+    return 1, False, 0.00, 1.00
+
+
+def encode_depth_bytes(depth_f32: np.ndarray, depth_fmt: str, depth_exr_bits: int, alpha_f32=None):
+    """デプス出力形式に応じて (bytes, ext) を返す共通ヘルパー。"""
+    if depth_fmt == "EXR":
+        return encode_depth_exr_bytes(depth_f32, alpha_f32=alpha_f32, bit_depth=depth_exr_bits)
+    return encode_mask_bytes(depth_f32, depth_fmt)
 
 
 def predict_single_mask_local(
@@ -549,7 +578,8 @@ def encode_mask_bytes(alpha_f32: np.ndarray, fmt: str) -> Tuple[bytes, str]:
 # ==========================================
 # Streamlit セッション状態＆コールバック
 # ==========================================
-st.set_page_config(page_title="Layer & Depth Generator", layout="wide")
+st.set_page_config(page_title="Kyoto Layer & Depth Studio", layout="wide")
+inject_pro_studio_css()
 
 if "presets" not in st.session_state:
     st.session_state.presets = load_presets()
@@ -621,10 +651,14 @@ with st.sidebar:
 # ==========================================
 # メイン画面（3ペイン構成）
 # ==========================================
-st.title("Layer & Depth Generator")
-st.caption("上から優先度順に対象を自然言語で指定するだけで、重なりのない16-bit透過切り抜きレイヤー＋自動背景を一括生成します。")
+render_studio_header(
+    device_label=detected_dev,
+    active_mode="Layer & Depth Studio",
+    image_meta=None,
+    default_fmt="16-bit PNG",
+)
 
-col_left, col_center, col_right = st.columns([1.15, 1.35, 1.0], gap="large")
+col_left, col_right = st.columns([0.42, 0.58], gap="large")
 
 # ------------------------------------------
 # 左ペイン：入力ファイル ＆ 優先順位ターゲット ＆ プリセット管理
@@ -706,8 +740,9 @@ if uploaded_file is not None:
     except Exception as e:
         st.error(f"画像読み込みエラー: {e}")
 
-with col_right:
-    st.subheader("3. 出力仕様 ＆ 生成実行")
+with col_left:
+    st.markdown('<p class="sec-caption">Control Panel</p>', unsafe_allow_html=True)
+    st.subheader("出力仕様 ＆ 生成実行")
 
     out_format = st.selectbox(
         "出力フォーマット・ビット深度",
@@ -761,17 +796,20 @@ with col_right:
     # 動作モード切替 ＆ デプス生成オプション
     # ------------------------------------------
     run_mode = st.radio(
-        "動作モード",
+        "実行モード",
         options=[
-            "レイヤー分離 ＋ レイヤー別デプス同時生成",
-            "デプスマップ生成のみ（高速単独モード）",
+            "レイヤー分離 ＋ レイヤー別デプス＆レリーフ同時生成",
+            "デプスマップ＆レリーフ生成のみ（高速単独モード）",
+            "既存デプス画像に Relief Accentuation のみ適用（Vathography App 代替）",
             "レイヤー分離のみ（従来モード）",
         ],
         index=0,
-        help="モードBではセグメンテーション推論（Grounding DINO / SAM）を完全にスキップし、ターゲット入力が空でもデプスマップだけを高速生成します。",
+        help="モードBではセグメンテーション推論（Grounding DINO / SAM）を完全にスキップし、ターゲット入力が空でもデプスマップだけを高速生成します。"
+        "「既存デプス画像に Relief Accentuation のみ適用」では、EXR / PNG / TIFF の深度ファイルを読み込み、Vathography App 同等のレリーフ強調のみを単体適用します。",
     )
 
-    is_layer_mode = run_mode != "デプスマップ生成のみ（高速単独モード）"
+    is_relief_only_mode = run_mode.startswith("既存デプス画像に Relief Accentuation のみ適用")
+    is_layer_mode = run_mode != "デプスマップ＆レリーフ生成のみ（高速単独モード）"
     is_depth_mode = run_mode != "レイヤー分離のみ（従来モード）"
 
     invert_depth = False
@@ -779,7 +817,100 @@ with col_right:
     export_layer_depth_rgba = True
     export_layer_depth_local = True
 
+    # Relief Accentuation 関連のデフォルト（単体Reliefモード以外でも参照できるよう初期化）
+    depth_model_label = next(iter(DEPTH_MODEL_OPTIONS.keys()))
+    depth_sculpt_preset = "高精細タイル彫刻 2x2（Relief前提・標準推奨・数秒）"
+    edge_snap = True
+    micro_detail_strength = 0.04
+    enable_relief = True
+    relief_level = 2
+    apply_relief_to_layers = True
+
+    if is_relief_only_mode:
+        with st.expander("Relief Accentuation 単体適用設定（Vathography App 代替）", expanded=True):
+            relief_upload = st.file_uploader(
+                "深度ファイルを選択（EXR / 16-bit PNG / TIFF）",
+                type=["exr", "png", "tif", "tiff"],
+                key="relief_depth_file",
+            )
+            relief_out_format = st.selectbox(
+                "出力形式",
+                options=["32-bit EXR (Linear)", "16-bit EXR (Linear)", "16-bit PNG", "16-bit TIFF"],
+                index=0,
+            )
+            enable_relief = st.checkbox(
+                "Relief Accentuation（凹凸の浮き彫り強調）を実行する",
+                value=True,
+            )
+            relief_level = st.slider(
+                "Relief 強度レベル（Vathography 準拠 1〜6）",
+                min_value=1,
+                max_value=6,
+                value=2,
+                disabled=not enable_relief,
+                help="1=繊細, 2=標準推奨, 3=強め（4〜6は平滑面に段差が出やすいため注意）",
+                key="relief_level_single",
+            )
+
     if is_depth_mode:
+        with st.expander("立体デプス ＆ Relief Accentuation 設定", expanded=True):
+            # 1. 深度モデル選択（キャッシュキーに model_id を渡すこと）
+            depth_model_label = st.selectbox(
+                "深度推定モデル",
+                options=list(DEPTH_MODEL_OPTIONS.keys()),
+                index=0,
+            )
+            depth_model_cfg = DEPTH_MODEL_OPTIONS[depth_model_label]
+            st.caption(depth_model_cfg["note"])
+
+            # 2. Relief 前提の立体感プリセット（最初から立体感のある Depth Map を選択）
+            depth_sculpt_preset = st.selectbox(
+                "深度マップ立体感プリセット（Relief前提）",
+                options=[
+                    "高精細タイル彫刻 2x2（Relief前提・標準推奨・数秒）",
+                    "超高精細タイル彫刻 3x3 ＋ 微細凹凸ガイド（砂紋・石垣・木組み特化）",
+                    "標準高速 1パス（霧マスク・滑らかな遠近向け）",
+                ],
+                index=0,
+            )
+
+            grid_div, default_snap, default_micro, default_gain = resolve_depth_preset(depth_sculpt_preset)
+
+            col_d1, col_d2 = st.columns(2)
+            with col_d1:
+                edge_snap = st.checkbox("輝度エッジ吸着（Guided Filter）", value=default_snap)
+            with col_d2:
+                micro_detail_strength = st.slider(
+                    "微細凹凸ガイド強度（砂紋・石肌用）",
+                    min_value=0.00,
+                    max_value=0.20,
+                    value=default_micro,
+                    step=0.01,
+                    help="0.00=純粋AI深度のみ。0.04〜0.12で砂紋や彫刻の微細凹凸をデプスへ薄く刻みます（白壁・水面はレイヤー別適用推奨）。",
+                )
+
+            st.divider()
+
+            # 3. Relief Accentuation (Local Laplacian Filter) 設定
+            enable_relief = st.checkbox(
+                "Relief Accentuation（凹凸の浮き彫り強調）を内蔵実行する",
+                value=True,
+            )
+            relief_level = st.slider(
+                "Relief 強度レベル（Vathography 準拠 1〜6）",
+                min_value=1,
+                max_value=6,
+                value=2,
+                disabled=not enable_relief,
+                help="1=繊細, 2=標準推奨, 3=強め（4〜6は平滑面に段差が出やすいため注意）",
+                key="relief_level_multi",
+            )
+            apply_relief_to_layers = st.checkbox(
+                "各レイヤー別・領域内フル階調デプスにも Relief を自動適用",
+                value=True,
+                disabled=(not enable_relief),
+            )
+
         with st.expander("デプスマップ出力設定（Depth Anything V2 Large）", expanded=True):
             depth_out_format = st.selectbox(
                 "デプス出力形式（カラーレイヤーとは独立）",
@@ -815,24 +946,88 @@ with col_right:
                 )
 
     run_btn_label = (
-        "🚀 デプスマップを生成"
-        if run_mode == "デプスマップ生成のみ（高速単独モード）"
+        "🚀 Relief Accentuation を適用"
+        if is_relief_only_mode
+        else "🚀 デプスマップ＆レリーフを生成"
+        if run_mode == "デプスマップ＆レリーフ生成のみ（高速単独モード）"
         else "🚀 レイヤー自動分離を実行"
     )
-    run_btn = st.button(run_btn_label, type="primary", use_container_width=True, disabled=(img_16bit is None))
+    run_btn = st.button(
+        run_btn_label,
+        type="primary",
+        use_container_width=True,
+        disabled=(img_16bit is None and not is_relief_only_mode),
+    )
 
 # ------------------------------------------
 # 中央ペイン：プレビュー ＆ 実行結果確認
 # ------------------------------------------
-with col_center:
-    st.subheader("2. プレビュー ＆ レイヤー分離結果")
+with col_right:
+    st.markdown('<p class="sec-caption">Darkroom Viewport</p>', unsafe_allow_html=True)
 
     if img_8bit is None:
         st.info("左ペインからRAWまたは画像ファイルを選択してください。")
     else:
         st.image(img_8bit, caption=f"入力元画像: {uploaded_file.name} ({orig_w} × {orig_h} px)", use_container_width=True)
 
-    if run_btn and img_16bit is not None and img_8bit is not None:
+    if run_btn and is_relief_only_mode:
+        # ------------------------------------------
+        # 単体 Relief Accentuation モード（Vathography App 代替）
+        # ------------------------------------------
+        if relief_upload is None:
+            st.warning("Relief を適用する深度ファイル（EXR / PNG / TIFF）をアップロードしてください。")
+        else:
+            progress = st.progress(0.0, text="深度ファイルを読み込み中...")
+            try:
+                depth_in_f32, is_lin = load_depth_file_f32(relief_upload.getvalue(), relief_upload.name)
+                progress.progress(0.30, text=f"Relief Accentuation (Lv.{relief_level}) を適用中...")
+
+                relief_f32 = apply_relief_accentuation(
+                    depth_in_f32,
+                    level=relief_level,
+                    is_linear_input=is_lin,
+                    use_gpu=True,
+                )
+
+                # 出力形式の解決
+                if relief_out_format.startswith("32-bit EXR"):
+                    r_fmt, r_bits = "EXR", 32
+                elif relief_out_format.startswith("16-bit EXR"):
+                    r_fmt, r_bits = "EXR", 16
+                elif relief_out_format == "16-bit PNG":
+                    r_fmt, r_bits = "16-bit PNG", 32
+                else:
+                    r_fmt, r_bits = "16-bit TIFF", 32
+
+                stem_relief = Path(relief_upload.name).stem
+                r_bytes, r_ext = encode_depth_bytes(relief_f32, r_fmt, r_bits)
+                r_fname = f"{stem_relief}_relief_lv{relief_level}{r_ext}"
+
+                zip_buf_r = io.BytesIO()
+                saved_r = []
+                target_r = Path(save_local_dir.strip()) / stem_relief if save_local_dir.strip() else None
+                if target_r is not None:
+                    target_r.mkdir(parents=True, exist_ok=True)
+                with zipfile.ZipFile(zip_buf_r, "w", compression=zipfile.ZIP_STORED) as zf:
+                    zf.writestr(r_fname, r_bytes)
+                    if target_r is not None:
+                        (target_r / r_fname).write_bytes(r_bytes)
+                        saved_r.append(str(target_r / r_fname))
+
+                progress.progress(1.0, text="完了！")
+                st.session_state.last_zip = zip_buf_r.getvalue()
+                st.session_state.last_zip_name = f"{stem_relief}_relief.zip"
+                st.session_state.last_previews = [
+                    ("before (元デプス)", make_depth_preview_u8(depth_in_f32)),
+                    (f"relief_all (レリーフ Lv.{relief_level})", make_depth_preview_u8(relief_f32)),
+                ]
+                st.session_state.last_logs = [f"入力: `{relief_upload.name}` (linear={is_lin}) → Relief Lv.{relief_level}"]
+                st.session_state.last_saved_dir = str(target_r) if target_r else ""
+                st.session_state.last_result_message = "Relief Accentuation が完了しました。"
+            except Exception as e:
+                st.error(f"Relief適用エラー: {e}")
+
+    elif run_btn and img_16bit is not None and img_8bit is not None:
         active_targets = [
             (idx + 1, st.session_state[f"slot_{idx}"].strip())
             for idx in range(5)
@@ -892,24 +1087,6 @@ with col_center:
             # ------------------------------------------
             # デプスマップ生成（モードA・B）
             # ------------------------------------------
-            depth_f32: Optional[np.ndarray] = None
-            depth_bundle: Optional[Dict] = None
-            if is_depth_mode:
-                progress.progress(0.88, text="深度マップ推論中 (Depth Anything V2 Large)...")
-                d_proc, d_model, d_dev = get_cached_depth_model()
-                depth_f32 = predict_depth_f32(
-                    img_8bit_rgb=img_8bit,
-                    out_w=out_w,
-                    out_h=out_h,
-                    processor=d_proc,
-                    model=d_model,
-                    device=d_dev,
-                    invert=invert_depth,
-                )
-                if is_layer_mode and exclusive_layers and (export_layer_depth_rgba or export_layer_depth_local):
-                    progress.progress(0.94, text="レイヤー別デプスマップ（透過RGBA＆領域内フル階調）を生成中...")
-                    depth_bundle = build_layer_depth_bundle(depth_f32, exclusive_layers)
-
             # デプス出力形式の解決（カラーレイヤー形式とは独立）
             depth_fmt = out_format  # デフォルト: カラー出力形式と同じ（従来動作）
             depth_exr_bits = 32
@@ -924,6 +1101,64 @@ with col_center:
                     depth_fmt = "16-bit PNG"
                 elif depth_out_format == "16-bit TIFF":
                     depth_fmt = "16-bit TIFF"
+
+            depth_f32: Optional[np.ndarray] = None
+            depth_bundle: Optional[Dict] = None
+            relief_f32: Optional[np.ndarray] = None
+            if is_depth_mode:
+                depth_model_cfg = DEPTH_MODEL_OPTIONS[depth_model_label]
+                d_proc, d_model, d_dev = get_cached_depth_model(depth_model_cfg["model_id"])
+                grid_div, default_snap, default_micro, default_gain = resolve_depth_preset(depth_sculpt_preset)
+
+                if grid_div == 1 and not edge_snap and micro_detail_strength == 0:
+                    progress.progress(0.88, text="深度マップ推論中（標準1パス）...")
+                    depth_f32 = predict_depth_f32(
+                        img_8bit_rgb=img_8bit,
+                        out_w=out_w,
+                        out_h=out_h,
+                        processor=d_proc,
+                        model=d_model,
+                        device=d_dev,
+                        invert=invert_depth,
+                        model_kind=depth_model_cfg["kind"],
+                    )
+                else:
+                    progress.progress(0.88, text=f"深度マップ推論中（{depth_sculpt_preset.split('（')[0]}）...")
+                    depth_f32 = predict_depth_tiled_f32(
+                        img_8bit_rgb=img_8bit,
+                        out_w=out_w,
+                        out_h=out_h,
+                        processor=d_proc,
+                        model=d_model,
+                        device=d_dev,
+                        grid_divisions=grid_div,
+                        detail_gain=default_gain,
+                        edge_snap=edge_snap,
+                        micro_detail_strength=micro_detail_strength,
+                        invert=invert_depth,
+                        model_kind=depth_model_cfg["kind"],
+                        progress_cb=lambda p, msg: progress.progress(0.88 + p * 0.06, text=msg),
+                    )
+
+                # 全体 Relief Accentuation（EXR出力ならLinear空間で処理）
+                if enable_relief:
+                    is_lin = depth_fmt == "EXR"
+                    progress.progress(0.95, text=f"全体 Relief Accentuation (Lv.{relief_level}) を適用中...")
+                    relief_f32 = apply_relief_accentuation(
+                        depth_f32,
+                        level=relief_level,
+                        is_linear_input=is_lin,
+                        use_gpu=True,
+                    )
+
+                if is_layer_mode and exclusive_layers and (export_layer_depth_rgba or export_layer_depth_local):
+                    progress.progress(0.96, text="レイヤー別デプスマップ（透過RGBA＆領域内フル階調）を生成中...")
+                    depth_bundle = build_layer_depth_bundle(
+                        depth_f32,
+                        exclusive_layers,
+                        relief_level=(relief_level if (enable_relief and apply_relief_to_layers) else 0),
+                        relief_is_linear=(depth_fmt == "EXR"),
+                    )
 
             # ファイル書き出し＆ZIP梱包
             zip_buf = io.BytesIO()
@@ -958,7 +1193,21 @@ with col_center:
                         (target_dir / d_fname).write_bytes(d_bytes)
                         saved_paths.append(str(target_dir / d_fname))
                     # 先頭タブに全体深度プレビューを追加
-                    preview_items.insert(0, ("depth_all (全体深度)", make_depth_preview_u8(depth_f32)))
+                    preview_items.insert(0, ("depth_all (生デプス)", make_depth_preview_u8(depth_f32)))
+
+                # 全体 Relief Accentuation デプス（モードA・B）
+                if is_depth_mode and enable_relief and relief_f32 is not None:
+                    r_bytes, r_ext = encode_depth_bytes(relief_f32, depth_fmt, depth_exr_bits)
+                    r_fname = f"{stem_name}_depth_relief_lv{relief_level}{r_ext}"
+                    zf.writestr(r_fname, r_bytes)
+                    if target_dir is not None:
+                        (target_dir / r_fname).write_bytes(r_bytes)
+                        saved_paths.append(str(target_dir / r_fname))
+                    # 生デプスとタブ比較できるよう2番目に挿入
+                    preview_items.insert(
+                        1,
+                        (f"relief_all (レリーフ Lv.{relief_level})", make_depth_preview_u8(relief_f32)),
+                    )
 
                 for idx_l, (layer_tag, alpha_f32) in enumerate(exclusive_layers):
                     prefix = f"{stem_name}_layer_{layer_tag}" if layer_tag != "background" else f"{stem_name}_layer_06_background"
@@ -1031,6 +1280,21 @@ with col_center:
                             if d_layer_dir is not None:
                                 (d_layer_dir / f"{prefix}_depth_local{local_ext}").write_bytes(local_bytes)
 
+                        # レイヤー別 Relief Accentuation デプス（領域内フル階調＋レリーフ）
+                        if export_layer_depth_local and item.get("local_relief_f32") is not None:
+                            lr_f32 = item["local_relief_f32"]
+                            if depth_fmt == "EXR":
+                                lr_bytes, lr_ext = encode_depth_exr_bytes(lr_f32, bit_depth=depth_exr_bits)
+                            else:
+                                lr_bytes, lr_ext = encode_mask_bytes(lr_f32, depth_fmt)
+                            lr_name = f"depth_layers/{prefix}_depth_local_relief_lv{relief_level}{lr_ext}"
+                            zf.writestr(lr_name, lr_bytes)
+                            if d_layer_dir is not None:
+                                (d_layer_dir / f"{prefix}_depth_local_relief_lv{relief_level}{lr_ext}").write_bytes(lr_bytes)
+                            preview_items.append(
+                                (f"relief_{layer_tag} (Lv.{relief_level})", make_depth_preview_u8(lr_f32, alpha_f32=alpha_f32))
+                            )
+
             progress.progress(1.0, text="完了！")
 
             st.session_state.last_zip = zip_buf.getvalue()
@@ -1039,9 +1303,12 @@ with col_center:
             st.session_state.last_logs = translated_log
             st.session_state.last_saved_dir = str(target_dir) if target_dir else ""
             if is_depth_mode and not is_layer_mode:
-                st.session_state.last_result_message = "デプスマップ生成が完了しました。"
+                st.session_state.last_result_message = (
+                    f"デプスマップ＆レリーフ生成が完了しました。"
+                    + (f"（Relief Lv.{relief_level}）" if enable_relief else "")
+                )
             elif is_depth_mode:
-                st.session_state.last_result_message = "レイヤー分離＋レイヤー別デプス生成が完了しました。"
+                st.session_state.last_result_message = "レイヤー分離＋レイヤー別デプス＆レリーフ生成が完了しました。"
             else:
                 st.session_state.last_result_message = "レイヤー分離が完了しました。"
 
@@ -1063,10 +1330,41 @@ with col_center:
             for line in st.session_state.last_logs:
                 st.markdown(f"- {line}")
 
-        tabs = st.tabs([name for name, _ in st.session_state.last_previews])
-        for tab, (name, rgba_prev) in zip(tabs, st.session_state.last_previews):
+        # 先頭タブ: カーテン式 Before/After 比較ビューア
+        preview_names = [name for name, _ in st.session_state.last_previews]
+        tab_labels = ["🔍 カーテン比較 (Before / After)"] + preview_names
+        tabs = st.tabs(tab_labels)
+
+        # Before/After カーテンビューア（元画像 vs 先頭のデプス/レリーフ結果）
+        with tabs[0]:
+            before_img = None
+            after_img = None
+            if img_8bit is not None:
+                before_img = img_8bit
+            # After は最初の depth_ または relief_ プレビューを使用
+            for name, prev in st.session_state.last_previews:
+                if name.startswith("depth_") or name.startswith("relief_"):
+                    after_img = prev[:, :, :3] if prev.ndim == 3 and prev.shape[2] >= 3 else prev
+                    break
+            if before_img is not None and after_img is not None:
+                # サイズを合わせる
+                bh, bw = before_img.shape[:2]
+                ah, aw = after_img.shape[:2]
+                if (bh, bw) != (ah, aw):
+                    after_img = cv2.resize(after_img, (bw, bh), interpolation=cv2.INTER_AREA)
+                render_before_after_viewer(
+                    before_u8_rgb=before_img,
+                    after_u8_rgb=after_img,
+                    before_label="Before / 元画像",
+                    after_label="After / 深度＆レリーフ",
+                    height=460,
+                )
+            else:
+                st.info("Before/After比較には元画像と深度/レリーフ結果が必要です。")
+
+        for tab, (name, rgba_prev) in zip(tabs[1:], st.session_state.last_previews):
             with tab:
-                if name.startswith("depth_"):
+                if name.startswith("depth_") or name.startswith("relief_"):
                     st.image(rgba_prev, caption=f"デプスマップ: {name}", use_container_width=True)
                 else:
                     st.image(rgba_prev, caption=f"透過切り抜きレイヤー: {name}", use_container_width=True)

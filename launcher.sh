@@ -34,6 +34,13 @@ copy_if_newer() {
 APP_SOURCE="$RESOURCE_DIR/app.py"
 [[ -f "$WORKSPACE_DIR/app.py" ]] && APP_SOURCE="$WORKSPACE_DIR/app.py"
 copy_if_newer "$APP_SOURCE" "$SUPPORT_DIR/app.py"
+
+# depth_engine.py は app.py から `from depth_engine import ...` で参照される
+# ローカルモジュールのため、実行ディレクトリへ必ず同期する。
+DEPTH_ENGINE_SOURCE="$RESOURCE_DIR/depth_engine.py"
+[[ -f "$WORKSPACE_DIR/depth_engine.py" ]] && DEPTH_ENGINE_SOURCE="$WORKSPACE_DIR/depth_engine.py"
+copy_if_newer "$DEPTH_ENGINE_SOURCE" "$SUPPORT_DIR/depth_engine.py"
+
 copy_if_newer "$RESOURCE_DIR/requirements.txt" "$SUPPORT_DIR/requirements.txt"
 copy_if_newer "$RESOURCE_DIR/presets.json" "$SUPPORT_DIR/presets.json"
 

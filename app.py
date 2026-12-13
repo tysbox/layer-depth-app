@@ -549,7 +549,7 @@ def encode_mask_bytes(alpha_f32: np.ndarray, fmt: str) -> Tuple[bytes, str]:
 # ==========================================
 # Streamlit セッション状態＆コールバック
 # ==========================================
-st.set_page_config(page_title="自然言語レイヤー自動分離 Studio", layout="wide")
+st.set_page_config(page_title="Layer & Depth Generator", layout="wide")
 
 if "presets" not in st.session_state:
     st.session_state.presets = load_presets()
@@ -621,7 +621,7 @@ with st.sidebar:
 # ==========================================
 # メイン画面（3ペイン構成）
 # ==========================================
-st.title("🏯 自然言語レイヤー／マスク自動分離 Studio")
+st.title("Layer & Depth Generator")
 st.caption("上から優先度順に対象を自然言語で指定するだけで、重なりのない16-bit透過切り抜きレイヤー＋自動背景を一括生成します。")
 
 col_left, col_center, col_right = st.columns([1.15, 1.35, 1.0], gap="large")

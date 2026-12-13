@@ -39,6 +39,14 @@ from transformers import (
     SamProcessor,
 )
 
+from depth_engine import (
+    DEFAULT_DEPTH_MODEL_ID,
+    build_layer_depth_bundle,
+    load_depth_model,
+    make_depth_preview_u8,
+    predict_depth_f32,
+)
+
 # ==========================================
 # 定数・初期設定
 # ==========================================
@@ -275,6 +283,11 @@ def load_local_models(sam_variant: str):
     sam_processor = SamProcessor.from_pretrained(sam_variant)
     sam_model = SamModel.from_pretrained(sam_variant).to(device).eval()
     return gd_processor, gd_model, sam_processor, sam_model, device
+
+
+@st.cache_resource(show_spinner="Depth Anything V2 Large を読み込み中（初回のみダウンロード）...")
+def get_cached_depth_model(model_id: str = DEFAULT_DEPTH_MODEL_ID):
+    return load_depth_model(model_id=model_id)
 
 
 def predict_single_mask_local(
@@ -741,7 +754,57 @@ with col_right:
         value=str(Path.home() / "Pictures" / "AutoLayers_Output"),
     )
 
-    run_btn = st.button("🚀 レイヤー自動分離を実行", type="primary", use_container_width=True, disabled=(img_16bit is None))
+    # ------------------------------------------
+    # 動作モード切替 ＆ デプス生成オプション
+    # ------------------------------------------
+    run_mode = st.radio(
+        "動作モード",
+        options=[
+            "レイヤー分離 ＋ レイヤー別デプス同時生成",
+            "デプスマップ生成のみ（高速単独モード）",
+            "レイヤー分離のみ（従来モード）",
+        ],
+        index=0,
+        help="モードBではセグメンテーション推論（Grounding DINO / SAM）を完全にスキップし、ターゲット入力が空でもデプスマップだけを高速生成します。",
+    )
+
+    is_layer_mode = run_mode != "デプスマップ生成のみ（高速単独モード）"
+    is_depth_mode = run_mode != "レイヤー分離のみ（従来モード）"
+
+    invert_depth = False
+    export_global_depth = True
+    export_layer_depth_rgba = True
+    export_layer_depth_local = True
+
+    if is_depth_mode:
+        with st.expander("デプスマップ出力設定（Depth Anything V2 Large）", expanded=True):
+            invert_depth = st.checkbox(
+                "深度の極性を反転（手前＝黒 / 奥＝白）",
+                value=False,
+                help="デフォルトは手前＝白 / 奥＝黒です。",
+            )
+            export_global_depth = st.checkbox(
+                "全体デプスマップを出力 (*_depth)",
+                value=True,
+            )
+            if is_layer_mode:
+                export_layer_depth_rgba = st.checkbox(
+                    "各レイヤー別・透過デプスRGBAを出力 (depth_layers/*_depth_rgba)",
+                    value=True,
+                    help="Affinity / PhotoCraft 等でレイヤーごとに色調・スケール・不透明度・ブレンドモードを独立操作する用。",
+                )
+                export_layer_depth_local = st.checkbox(
+                    "各レイヤー別・領域内フル階調デプスを出力 (depth_layers/*_depth_local)",
+                    value=True,
+                    help="各パーツ内の1%〜99%奥行き幅を0〜1フルレンジへ再ストレッチ（微細凹凸・レリーフ強調用）。",
+                )
+
+    run_btn_label = (
+        "🚀 デプスマップを生成"
+        if run_mode == "デプスマップ生成のみ（高速単独モード）"
+        else "🚀 レイヤー自動分離を実行"
+    )
+    run_btn = st.button(run_btn_label, type="primary", use_container_width=True, disabled=(img_16bit is None))
 
 # ------------------------------------------
 # 中央ペイン：プレビュー ＆ 実行結果確認
@@ -761,37 +824,40 @@ with col_center:
             if st.session_state[f"slot_{idx}"].strip()
         ]
 
-        if not active_targets:
+        # モードB（デプスのみ）ではターゲット入力の検証を行わず、
+        # セグメンテーション推論（Grounding DINO / SAM / Replicate）も一切実行しない
+        if not active_targets and is_layer_mode:
             st.warning("少なくとも1つのターゲットを入力してください。")
-        elif engine_mode.startswith("クラウド") and not replicate_token.strip():
+        elif is_layer_mode and engine_mode.startswith("クラウド") and not replicate_token.strip():
             st.error("サイドバーに Replicate API Token を入力するか、ローカル推論モードを選択してください。")
         else:
             progress = st.progress(0.0, text="推論準備中...")
 
-            # AI推論用に軽量化した8bit画像を生成
-            scale = min(1.0, infer_max_side / max(orig_w, orig_h))
-            inf_w, inf_h = max(16, int(round(orig_w * scale))), max(16, int(round(orig_h * scale)))
-            pil_infer = Image.fromarray(cv2.resize(img_8bit, (inf_w, inf_h), interpolation=cv2.INTER_AREA))
-
             raw_masks: List[Tuple[str, np.ndarray]] = []
             translated_log = []
 
-            for step_i, (prio, jp_text) in enumerate(active_targets):
-                en_prompt = translate_prompt_to_english(jp_text, openrouter_key, openrouter_model)
-                translated_log.append(f"優先度{prio}「{jp_text}」 → `{en_prompt}`")
-                progress.progress(
-                    (step_i) / (len(active_targets) + 1),
-                    text=f"領域抽出中 ({step_i + 1}/{len(active_targets)}): {jp_text} ({en_prompt})",
-                )
+            if is_layer_mode:
+                # AI推論用に軽量化した8bit画像を生成
+                scale = min(1.0, infer_max_side / max(orig_w, orig_h))
+                inf_w, inf_h = max(16, int(round(orig_w * scale))), max(16, int(round(orig_h * scale)))
+                pil_infer = Image.fromarray(cv2.resize(img_8bit, (inf_w, inf_h), interpolation=cv2.INTER_AREA))
 
-                if engine_mode.startswith("ローカル"):
-                    mask_arr = predict_single_mask_local(
-                        pil_infer, en_prompt, box_thresh, text_thresh, sam_variant
+                for step_i, (prio, jp_text) in enumerate(active_targets):
+                    en_prompt = translate_prompt_to_english(jp_text, openrouter_key, openrouter_model)
+                    translated_log.append(f"優先度{prio}「{jp_text}」 → `{en_prompt}`")
+                    progress.progress(
+                        (step_i) / (len(active_targets) + 1),
+                        text=f"領域抽出中 ({step_i + 1}/{len(active_targets)}): {jp_text} ({en_prompt})",
                     )
-                else:
-                    mask_arr = predict_single_mask_replicate(pil_infer, en_prompt, replicate_token)
 
-                raw_masks.append((f"{prio:02d}_{sanitize_label(jp_text)}", mask_arr))
+                    if engine_mode.startswith("ローカル"):
+                        mask_arr = predict_single_mask_local(
+                            pil_infer, en_prompt, box_thresh, text_thresh, sam_variant
+                        )
+                    else:
+                        mask_arr = predict_single_mask_replicate(pil_infer, en_prompt, replicate_token)
+
+                    raw_masks.append((f"{prio:02d}_{sanitize_label(jp_text)}", mask_arr))
 
             progress.progress(0.85, text="優先順の排他引き算と16-bit透過データ生成中...")
 
@@ -807,6 +873,27 @@ with col_center:
             exclusive_layers = compute_exclusive_layers(
                 raw_masks, out_w, out_h, morph_px, feather_px, include_bg
             )
+
+            # ------------------------------------------
+            # デプスマップ生成（モードA・B）
+            # ------------------------------------------
+            depth_f32: Optional[np.ndarray] = None
+            depth_bundle: Optional[Dict] = None
+            if is_depth_mode:
+                progress.progress(0.88, text="深度マップ推論中 (Depth Anything V2 Large)...")
+                d_proc, d_model, d_dev = get_cached_depth_model()
+                depth_f32 = predict_depth_f32(
+                    img_8bit_rgb=img_8bit,
+                    out_w=out_w,
+                    out_h=out_h,
+                    processor=d_proc,
+                    model=d_model,
+                    device=d_dev,
+                    invert=invert_depth,
+                )
+                if is_layer_mode and exclusive_layers and (export_layer_depth_rgba or export_layer_depth_local):
+                    progress.progress(0.94, text="レイヤー別デプスマップ（透過RGBA＆領域内フル階調）を生成中...")
+                    depth_bundle = build_layer_depth_bundle(depth_f32, exclusive_layers)
 
             # ファイル書き出し＆ZIP梱包
             zip_buf = io.BytesIO()
@@ -828,6 +915,17 @@ with col_center:
                         psd_path = target_dir / psd_name
                         psd_path.write_bytes(psd_bytes)
                         saved_paths.append(str(psd_path))
+
+                # 全体デプスマップ（モードA・B）
+                if is_depth_mode and export_global_depth and depth_f32 is not None:
+                    d_bytes, d_ext = encode_mask_bytes(depth_f32, out_format)
+                    d_fname = f"{stem_name}_depth{d_ext}"
+                    zf.writestr(d_fname, d_bytes)
+                    if target_dir is not None:
+                        (target_dir / d_fname).write_bytes(d_bytes)
+                        saved_paths.append(str(target_dir / d_fname))
+                    # 先頭タブに全体深度プレビューを追加
+                    preview_items.insert(0, ("depth_all (全体深度)", make_depth_preview_u8(depth_f32)))
 
                 for idx_l, (layer_tag, alpha_f32) in enumerate(exclusive_layers):
                     prefix = f"{stem_name}_layer_{layer_tag}" if layer_tag != "background" else f"{stem_name}_layer_06_background"
@@ -859,6 +957,41 @@ with col_center:
                     p_a = (cv2.resize(alpha_f32, (pw, ph), interpolation=cv2.INTER_AREA) * 255).astype(np.uint8)
                     preview_items.append((layer_tag, np.dstack([p_rgb, p_a])))
 
+                # レイヤー別デプスマップ（モードA）：depth_layers/ サブフォルダへ保存
+                if is_layer_mode and depth_bundle is not None:
+                    depth_rgb_16 = depth_bundle["depth_rgb_16"]
+                    d_layer_dir = None
+                    if target_dir is not None:
+                        d_layer_dir = target_dir / "depth_layers"
+                        d_layer_dir.mkdir(parents=True, exist_ok=True)
+
+                    for item in depth_bundle["layers"]:
+                        layer_tag = item["tag"]
+                        alpha_f32 = item["alpha_f32"]
+                        local_d_f32 = item["local_depth_f32"]
+                        prefix = (
+                            f"{stem_name}_layer_{layer_tag}"
+                            if layer_tag != "background"
+                            else f"{stem_name}_layer_06_background"
+                        )
+
+                        if export_layer_depth_rgba:
+                            rgba_bytes, rgba_ext = encode_rgba_bytes(depth_rgb_16, alpha_f32, out_format)
+                            d_rgba_name = f"depth_layers/{prefix}_depth_rgba{rgba_ext}"
+                            zf.writestr(d_rgba_name, rgba_bytes)
+                            if d_layer_dir is not None:
+                                (d_layer_dir / f"{prefix}_depth_rgba{rgba_ext}").write_bytes(rgba_bytes)
+                            preview_items.append(
+                                (f"depth_{layer_tag}", make_depth_preview_u8(depth_f32, alpha_f32=alpha_f32))
+                            )
+
+                        if export_layer_depth_local:
+                            local_bytes, local_ext = encode_mask_bytes(local_d_f32, out_format)
+                            d_local_name = f"depth_layers/{prefix}_depth_local{local_ext}"
+                            zf.writestr(d_local_name, local_bytes)
+                            if d_layer_dir is not None:
+                                (d_layer_dir / f"{prefix}_depth_local{local_ext}").write_bytes(local_bytes)
+
             progress.progress(1.0, text="完了！")
 
             st.session_state.last_zip = zip_buf.getvalue()
@@ -866,10 +999,16 @@ with col_center:
             st.session_state.last_previews = preview_items
             st.session_state.last_logs = translated_log
             st.session_state.last_saved_dir = str(target_dir) if target_dir else ""
+            if is_depth_mode and not is_layer_mode:
+                st.session_state.last_result_message = "デプスマップ生成が完了しました。"
+            elif is_depth_mode:
+                st.session_state.last_result_message = "レイヤー分離＋レイヤー別デプス生成が完了しました。"
+            else:
+                st.session_state.last_result_message = "レイヤー分離が完了しました。"
 
     # 結果表示エリア
     if "last_previews" in st.session_state:
-        st.success("レイヤー分離が完了しました。")
+        st.success(st.session_state.get("last_result_message", "レイヤー分離が完了しました。"))
         if st.session_state.get("last_saved_dir"):
             st.caption(f"📁 ローカル保存先: `{st.session_state.last_saved_dir}`")
 
@@ -888,4 +1027,7 @@ with col_center:
         tabs = st.tabs([name for name, _ in st.session_state.last_previews])
         for tab, (name, rgba_prev) in zip(tabs, st.session_state.last_previews):
             with tab:
-                st.image(rgba_prev, caption=f"透過切り抜きレイヤー: {name}", use_container_width=True)
+                if name.startswith("depth_"):
+                    st.image(rgba_prev, caption=f"デプスマップ: {name}", use_container_width=True)
+                else:
+                    st.image(rgba_prev, caption=f"透過切り抜きレイヤー: {name}", use_container_width=True)

@@ -98,6 +98,25 @@ if [[ ! -x "$STREAMLIT_BIN" ]] || ! "$PYTHON_BIN" -c "import streamlit, torch, t
 	fi
 fi
 
+# PSD export requires pytoshop and its six dependency even when the core
+# application dependencies are already installed in an existing environment.
+if ! "$PYTHON_BIN" -c "import pytoshop, six" >> "$LOG_FILE" 2>&1; then
+	log "Installing missing PSD dependencies"
+	if [[ -x "$HOME/.local/bin/uv" ]]; then
+		if ! "$HOME/.local/bin/uv" pip install --python "$PYTHON_BIN" "pytoshop>=1.2.0" "six>=1.16.0" >> "$LOG_FILE" 2>&1; then
+			log "ERROR: PSD dependency installation failed"
+			echo "PSD出力の依存パッケージ pytoshop / six のインストールに失敗しました。ログ: $LOG_FILE" >&2
+			exit 1
+		fi
+	else
+		if ! "$PYTHON_BIN" -m pip install "pytoshop>=1.2.0" "six>=1.16.0" >> "$LOG_FILE" 2>&1; then
+			log "ERROR: PSD dependency installation failed"
+			echo "PSD出力の依存パッケージ pytoshop / six のインストールに失敗しました。ログ: $LOG_FILE" >&2
+			exit 1
+		fi
+	fi
+fi
+
 # --- Reuse an already running server ---
 if [[ -f "$PID_FILE" ]]; then
 	OLD_PID="$(cat "$PID_FILE" 2>/dev/null)"

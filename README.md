@@ -100,6 +100,8 @@ streamlit run app.py
 
 初回実行時のみ、選択した AI モデルの重みが Hugging Face Hub から `~/.cache/huggingface/hub/` へ自動ダウンロードされます。2回目以降はオフライン環境でも高速に動作します。
 
+macOS の `GenLayer.app` から起動する場合は、アプリバンドル内の `Contents/Resources` に同梱されたプロジェクトファイルを使用します。実行時の Python 環境と編集可能なプリセットは `~/Library/Application Support/GenLayer` に保存され、iCloud 上のプロジェクトフォルダには依存しません。
+
 ### 3. LAN 経由での2台分業起動（例：M4 / M2 Max Mac で推論 ＋ 別PCブラウザから操作）
 
 ```bash

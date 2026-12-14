@@ -9,9 +9,7 @@ LOG_DIR="$HOME/Library/Logs"
 LOG_FILE="$LOG_DIR/GenLayer.log"
 PORT_FILE="$SUPPORT_DIR/port"
 PID_FILE="$SUPPORT_DIR/server.pid"
-WORKSPACE_DIR="$HOME/Library/Mobile Documents/com~apple~CloudDocs/app.GenLayer"
 SUPPORT_VENV="$SUPPORT_DIR/.venv"
-WORKSPACE_VENV="$WORKSPACE_DIR/.venv"
 VENV_DIR="$SUPPORT_VENV"
 PYTHON_BIN="$VENV_DIR/bin/python"
 STREAMLIT_BIN="$VENV_DIR/bin/streamlit"
@@ -22,42 +20,30 @@ log() {
 	printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >> "$LOG_FILE"
 }
 
-copy_if_newer() {
+sync_bundle_source() {
 	local src="$1" dst="$2"
-	[[ -f "$src" ]] || return 0
-	if [[ ! -f "$dst" ]] || [[ "$src" -nt "$dst" ]]; then
-		cp -f "$src" "$dst"
+	if [[ ! -f "$src" ]]; then
+		log "ERROR: bundled project file is missing: $src"
+		echo "アプリ内のプロジェクトファイルが見つかりません: $src" >&2
+		exit 1
+	fi
+	if ! cp -f "$src" "$dst"; then
+		log "ERROR: failed to sync bundled project file: $src"
+		echo "アプリ内のプロジェクトファイルを同期できませんでした: $src" >&2
+		exit 1
 	fi
 }
 
-# --- Sync application sources (workspace copy wins, bundle copy is fallback) ---
-APP_SOURCE="$RESOURCE_DIR/app.py"
-[[ -f "$WORKSPACE_DIR/app.py" ]] && APP_SOURCE="$WORKSPACE_DIR/app.py"
-copy_if_newer "$APP_SOURCE" "$SUPPORT_DIR/app.py"
-
-# depth_engine.py は app.py から `from depth_engine import ...` で参照される
-# ローカルモジュールのため、実行ディレクトリへ必ず同期する。
-DEPTH_ENGINE_SOURCE="$RESOURCE_DIR/depth_engine.py"
-[[ -f "$WORKSPACE_DIR/depth_engine.py" ]] && DEPTH_ENGINE_SOURCE="$WORKSPACE_DIR/depth_engine.py"
-copy_if_newer "$DEPTH_ENGINE_SOURCE" "$SUPPORT_DIR/depth_engine.py"
-
-UI_THEME_SOURCE="$RESOURCE_DIR/ui_theme.py"
-[[ -f "$WORKSPACE_DIR/ui_theme.py" ]] && UI_THEME_SOURCE="$WORKSPACE_DIR/ui_theme.py"
-copy_if_newer "$UI_THEME_SOURCE" "$SUPPORT_DIR/ui_theme.py"
-
-copy_if_newer "$RESOURCE_DIR/requirements.txt" "$SUPPORT_DIR/requirements.txt"
-copy_if_newer "$RESOURCE_DIR/presets.json" "$SUPPORT_DIR/presets.json"
+# --- Sync the project bundled inside the app to its writable runtime directory ---
+sync_bundle_source "$RESOURCE_DIR/app.py" "$SUPPORT_DIR/app.py"
+sync_bundle_source "$RESOURCE_DIR/depth_engine.py" "$SUPPORT_DIR/depth_engine.py"
+sync_bundle_source "$RESOURCE_DIR/ui_theme.py" "$SUPPORT_DIR/ui_theme.py"
+sync_bundle_source "$RESOURCE_DIR/requirements.txt" "$SUPPORT_DIR/requirements.txt"
+[[ -f "$RESOURCE_DIR/presets.json" ]] && cp -n "$RESOURCE_DIR/presets.json" "$SUPPORT_DIR/presets.json"
 
 # --- Ensure the Python environment exists ---
-# Prefer the workspace virtual environment when it is healthy; otherwise create
-# an independent environment under Application Support so the installed app
-# keeps working even if the iCloud workspace is moved or unavailable.
-if [[ -x "$WORKSPACE_VENV/bin/python" ]] && "$WORKSPACE_VENV/bin/python" -c "import streamlit, torch, transformers" >> "$LOG_FILE" 2>&1; then
-	VENV_DIR="$WORKSPACE_VENV"
-	PYTHON_BIN="$VENV_DIR/bin/python"
-	STREAMLIT_BIN="$VENV_DIR/bin/streamlit"
-	log "Using workspace virtual environment: $VENV_DIR"
-elif [[ -x "$SUPPORT_VENV/bin/python" ]] && "$SUPPORT_VENV/bin/python" -c "import streamlit, torch, transformers" >> "$LOG_FILE" 2>&1; then
+# Use the runtime environment under Application Support, independent of the project folder.
+if [[ -x "$SUPPORT_VENV/bin/python" ]] && "$SUPPORT_VENV/bin/python" -c "import streamlit, torch, transformers" >> "$LOG_FILE" 2>&1; then
 	VENV_DIR="$SUPPORT_VENV"
 	PYTHON_BIN="$VENV_DIR/bin/python"
 	STREAMLIT_BIN="$VENV_DIR/bin/streamlit"

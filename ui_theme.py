@@ -1,8 +1,8 @@
 """
 ui_theme.py
 KyotoLayer & Depth Studio — Pro Darkroom / Color-Grading Workstation UI Theme & Components.
-既存の backend / depth_engine ロジックには一切干渉せず、Streamlit の見た目とプレビュー体験だけを
-DaVinci Resolve Studio / Capture One 風のプロフェッショナル・ダークルーム仕様へ刷新します。
+Streamlit がライトテーマ認識のままでも文字が暗色背景に沈まないよう、
+全ウィジェット・ラベル・ドロップダウン・アップローダの文字色を明示的に高コントラスト化しています。
 """
 
 from __future__ import annotations
@@ -18,30 +18,34 @@ import streamlit.components.v1 as components
 
 STUDIO_CSS = """
 <style>
-/* ===== 1. Base Canvas & Typography ===== */
+/* ===== 1. Base Canvas & Color Variables ===== */
 :root {
     --studio-bg: #0D0F13;
     --studio-panel: #151820;
     --studio-elevated: #1C202B;
+    --studio-input: #101319;
     --studio-viewport: #08090C;
-    --studio-border: rgba(237, 234, 226, 0.09);
-    --studio-border-strong: rgba(212, 168, 87, 0.42);
+    --studio-border: rgba(237, 234, 226, 0.12);
+    --studio-border-strong: rgba(212, 168, 87, 0.48);
     --studio-gold: #D4A857;
-    --studio-teal: #4BA38B;
+    --studio-teal: #6FD1B7;
     --studio-text: #EDEAE2;
-    --studio-muted: #938F86;
+    --studio-muted: #A6A197;
 }
 
-html, body, [data-testid="stAppViewContainer"] {
+html, body, [data-testid="stAppViewContainer"], [data-testid="stMain"] {
     background-color: var(--studio-bg) !important;
     color: var(--studio-text) !important;
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Hiragino Kaku Gothic ProN", "Yu Gothic", sans-serif;
 }
 
 [data-testid="stHeader"] {
-    background: rgba(13, 15, 19, 0.85) !important;
+    background: rgba(13, 15, 19, 0.88) !important;
     backdrop-filter: blur(10px);
     border-bottom: 1px solid var(--studio-border);
+}
+[data-testid="stHeader"] * {
+    color: var(--studio-text) !important;
 }
 
 .block-container {
@@ -52,10 +56,59 @@ html, body, [data-testid="stAppViewContainer"] {
     max-width: 1640px !important;
 }
 
-/* ===== 2. Sidebar Darkroom Panel ===== */
-[data-testid="stSidebar"] {
+/* ===== 2. Global High-Contrast Text Protection (Light-Theme Fallback Guard) ===== */
+[data-testid="stAppViewContainer"] p,
+[data-testid="stAppViewContainer"] li,
+[data-testid="stAppViewContainer"] label,
+[data-testid="stAppViewContainer"] h1,
+[data-testid="stAppViewContainer"] h2,
+[data-testid="stAppViewContainer"] h3,
+[data-testid="stAppViewContainer"] h4,
+[data-testid="stAppViewContainer"] h5,
+[data-testid="stAppViewContainer"] h6,
+[data-testid="stMarkdownContainer"],
+[data-testid="stMarkdownContainer"] p,
+[data-testid="stMarkdownContainer"] span,
+[data-testid="stMarkdownContainer"] li,
+[data-testid="stWidgetLabel"],
+[data-testid="stWidgetLabel"] p,
+[data-testid="stWidgetLabel"] span,
+[data-testid="stWidgetLabel"] label {
+    color: var(--studio-text) !important;
+}
+
+[data-testid="stCaptionContainer"],
+[data-testid="stCaptionContainer"] p,
+[data-testid="stCaptionContainer"] span,
+[data-testid="stAppViewContainer"] small {
+    color: var(--studio-muted) !important;
+}
+
+[data-testid="stMarkdownContainer"] code {
+    background-color: #1E2330 !important;
+    color: #F0C975 !important;
+    padding: 2px 6px !important;
+    border-radius: 4px !important;
+}
+
+/* ===== 3. Sidebar Darkroom Panel ===== */
+[data-testid="stSidebar"],
+[data-testid="stSidebar"] > div:first-child {
     background-color: #111319 !important;
     border-right: 1px solid var(--studio-border) !important;
+}
+[data-testid="stSidebar"] p,
+[data-testid="stSidebar"] span,
+[data-testid="stSidebar"] label,
+[data-testid="stSidebar"] h1,
+[data-testid="stSidebar"] h2,
+[data-testid="stSidebar"] h3,
+[data-testid="stSidebar"] li {
+    color: var(--studio-text) !important;
+}
+[data-testid="stSidebar"] small,
+[data-testid="stSidebar"] [data-testid="stCaptionContainer"] p {
+    color: var(--studio-muted) !important;
 }
 [data-testid="stSidebar"] .block-container {
     padding-top: 1.2rem !important;
@@ -63,7 +116,7 @@ html, body, [data-testid="stAppViewContainer"] {
     padding-right: 1.1rem !important;
 }
 
-/* ===== 3. Studio Top Bar ===== */
+/* ===== 4. Studio Top Bar ===== */
 .studio-topbar {
     display: flex;
     flex-wrap: wrap;
@@ -87,11 +140,11 @@ html, body, [data-testid="stAppViewContainer"] {
     font-size: 1.12rem;
     font-weight: 700;
     letter-spacing: 0.04em;
-    color: var(--studio-text);
+    color: var(--studio-text) !important;
 }
 .studio-brand-sub {
     font-size: 0.76rem;
-    color: var(--studio-muted);
+    color: var(--studio-muted) !important;
     letter-spacing: 0.03em;
 }
 .studio-badges {
@@ -107,20 +160,20 @@ html, body, [data-testid="stAppViewContainer"] {
     border-radius: 4px;
     background: var(--studio-elevated);
     border: 1px solid var(--studio-border);
-    color: var(--studio-text);
+    color: var(--studio-text) !important;
 }
 .studio-badge.gold {
     border-color: rgba(212, 168, 87, 0.45);
-    color: var(--studio-gold);
-    background: rgba(212, 168, 87, 0.09);
+    color: var(--studio-gold) !important;
+    background: rgba(212, 168, 87, 0.11);
 }
 .studio-badge.teal {
     border-color: rgba(75, 163, 139, 0.45);
-    color: #6FD1B7;
-    background: rgba(75, 163, 139, 0.10);
+    color: var(--studio-teal) !important;
+    background: rgba(75, 163, 139, 0.12);
 }
 
-/* ===== 4. Containers, Expanders & Panels ===== */
+/* ===== 5. Containers, Expanders & Alerts ===== */
 [data-testid="stVerticalBlockBorderWrapper"] {
     background-color: var(--studio-panel) !important;
     border: 1px solid var(--studio-border) !important;
@@ -132,13 +185,26 @@ div[data-testid="stExpander"] {
     border: 1px solid var(--studio-border) !important;
     border-radius: 7px !important;
 }
-div[data-testid="stExpander"] summary {
+div[data-testid="stExpander"] summary,
+div[data-testid="stExpander"] summary * {
     font-size: 0.85rem !important;
     font-weight: 600 !important;
     color: var(--studio-text) !important;
 }
+div[data-testid="stExpander"] summary svg {
+    fill: var(--studio-gold) !important;
+}
 
-/* ===== 5. Segmented Horizontal Radio (Mode Switcher) ===== */
+[data-testid="stAlert"] {
+    background-color: #171B26 !important;
+    border: 1px solid var(--studio-border) !important;
+}
+[data-testid="stAlert"] p,
+[data-testid="stAlert"] span {
+    color: var(--studio-text) !important;
+}
+
+/* ===== 6. Segmented Horizontal Radio & Checkboxes & Sliders ===== */
 div[data-testid="stRadio"] > div[role="radiogroup"] {
     gap: 6px !important;
 }
@@ -149,6 +215,14 @@ div[data-testid="stRadio"] > div[role="radiogroup"][aria-orientation="horizontal
     border: 1px solid var(--studio-border);
     display: flex;
     flex-wrap: wrap;
+}
+div[data-testid="stRadio"] label,
+div[data-testid="stRadio"] label p,
+div[data-testid="stRadio"] label span,
+div[data-testid="stCheckbox"] label,
+div[data-testid="stCheckbox"] label p,
+div[data-testid="stCheckbox"] label span {
+    color: var(--studio-text) !important;
 }
 div[data-testid="stRadio"] > div[role="radiogroup"][aria-orientation="horizontal"] label {
     background: transparent;
@@ -162,49 +236,138 @@ div[data-testid="stRadio"] > div[role="radiogroup"][aria-orientation="horizontal
     background: var(--studio-elevated);
 }
 div[data-testid="stRadio"] > div[role="radiogroup"][aria-orientation="horizontal"] label:has(input:checked) {
-    background: rgba(212, 168, 87, 0.15) !important;
+    background: rgba(212, 168, 87, 0.16) !important;
     border-color: var(--studio-border-strong) !important;
 }
+div[data-testid="stRadio"] > div[role="radiogroup"][aria-orientation="horizontal"] label:has(input:checked) p {
+    color: var(--studio-gold) !important;
+    font-weight: 600 !important;
+}
 
-/* ===== 6. Compact Form Inputs & Dropzone ===== */
-.stTextInput input, .stNumberInput input, [data-baseweb="select"] > div {
-    background-color: #101319 !important;
+[data-testid="stTickBarMin"],
+[data-testid="stTickBarMax"],
+[data-testid="stThumbValue"] {
+    color: var(--studio-muted) !important;
+}
+
+/* ===== 7. Form Inputs, Selectboxes, Dropdown Menus & Dropzone ===== */
+.stTextInput input,
+.stNumberInput input,
+.stTextArea textarea {
+    background-color: var(--studio-input) !important;
+    color: var(--studio-text) !important;
+    -webkit-text-fill-color: var(--studio-text) !important;
+    caret-color: var(--studio-gold) !important;
+    border: 1px solid var(--studio-border) !important;
+    border-radius: 6px !important;
+    font-size: 0.84rem !important;
+}
+.stTextInput input::placeholder,
+.stTextArea textarea::placeholder {
+    color: var(--studio-muted) !important;
+    -webkit-text-fill-color: var(--studio-muted) !important;
+    opacity: 0.75 !important;
+}
+.stNumberInput button {
+    background-color: var(--studio-elevated) !important;
+    color: var(--studio-text) !important;
+    border-color: var(--studio-border) !important;
+}
+
+[data-baseweb="select"] > div {
+    background-color: var(--studio-input) !important;
     border-color: var(--studio-border) !important;
     border-radius: 6px !important;
     font-size: 0.84rem !important;
 }
-.stTextInput input:focus, [data-baseweb="select"] > div:focus-within {
+[data-baseweb="select"] span,
+[data-baseweb="select"] div,
+[data-baseweb="select"] input {
+    color: var(--studio-text) !important;
+    -webkit-text-fill-color: var(--studio-text) !important;
+}
+[data-baseweb="select"] svg {
+    fill: var(--studio-muted) !important;
+}
+
+/* Dropdown Popover List */
+[data-baseweb="popover"],
+[data-baseweb="menu"],
+ul[role="listbox"] {
+    background-color: #181C26 !important;
+    border: 1px solid var(--studio-border) !important;
+}
+ul[role="listbox"] li,
+ul[role="listbox"] li span,
+ul[role="listbox"] li div {
+    background-color: #181C26 !important;
+    color: var(--studio-text) !important;
+}
+ul[role="listbox"] li:hover,
+ul[role="listbox"] li[aria-selected="true"] {
+    background-color: #252B3A !important;
+    color: var(--studio-gold) !important;
+}
+
+.stTextInput input:focus,
+[data-baseweb="select"] > div:focus-within {
     border-color: var(--studio-gold) !important;
     box-shadow: 0 0 0 1px rgba(212, 168, 87, 0.35) !important;
 }
 
+/* File Uploader Dropzone */
 [data-testid="stFileUploaderDropzone"] {
     background-color: #10131A !important;
-    border: 1px dashed rgba(212, 168, 87, 0.38) !important;
+    border: 1px dashed rgba(212, 168, 87, 0.42) !important;
     border-radius: 8px !important;
     padding: 0.85rem !important;
+}
+[data-testid="stFileUploaderDropzone"] span,
+[data-testid="stFileUploaderDropzone"] div,
+[data-testid="stFileUploaderDropzone"] p {
+    color: var(--studio-text) !important;
+}
+[data-testid="stFileUploaderDropzone"] small {
+    color: var(--studio-muted) !important;
+}
+[data-testid="stFileUploaderDropzone"] button {
+    background-color: var(--studio-elevated) !important;
+    color: var(--studio-text) !important;
+    border: 1px solid var(--studio-border) !important;
 }
 [data-testid="stFileUploaderDropzone"]:hover {
     border-color: var(--studio-gold) !important;
     background-color: #141822 !important;
 }
+[data-testid="stFileUploaderFile"],
+[data-testid="stFileUploaderFile"] * {
+    color: var(--studio-text) !important;
+}
 
-/* ===== 7. Buttons (Primary Action vs Secondary Tool) ===== */
-.stButton > button[kind="primary"] {
+/* ===== 8. Buttons (Primary Gold Action vs Secondary Tool) ===== */
+.stButton > button[kind="primary"],
+.stButton > button[kind="primary"] p,
+.stButton > button[kind="primary"] span {
     background: linear-gradient(180deg, #DFB566 0%, #C3933E 100%) !important;
     color: #111215 !important;
+    -webkit-text-fill-color: #111215 !important;
     font-weight: 700 !important;
     border: none !important;
     border-radius: 6px !important;
     letter-spacing: 0.04em;
-    padding: 0.55rem 1rem !important;
     box-shadow: 0 4px 14px rgba(212, 168, 87, 0.22);
+}
+.stButton > button[kind="primary"] p,
+.stButton > button[kind="primary"] span {
+    background: transparent !important;
+    box-shadow: none !important;
 }
 .stButton > button[kind="primary"]:hover {
     filter: brightness(1.06);
 }
 
-.stButton > button[kind="secondary"], .stDownloadButton > button {
+.stButton > button[kind="secondary"],
+.stDownloadButton > button {
     background-color: var(--studio-elevated) !important;
     color: var(--studio-text) !important;
     border: 1px solid var(--studio-border) !important;
@@ -212,24 +375,38 @@ div[data-testid="stRadio"] > div[role="radiogroup"][aria-orientation="horizontal
     font-size: 0.82rem !important;
     font-weight: 600 !important;
 }
-.stButton > button[kind="secondary"]:hover, .stDownloadButton > button:hover {
+.stButton > button[kind="secondary"] p,
+.stDownloadButton > button p {
+    color: var(--studio-text) !important;
+}
+.stButton > button[kind="secondary"]:hover,
+.stDownloadButton > button:hover {
     border-color: var(--studio-gold) !important;
+}
+.stButton > button[kind="secondary"]:hover p,
+.stDownloadButton > button:hover p {
     color: var(--studio-gold) !important;
 }
 
-/* ===== 8. Tabs & Viewport Preview ===== */
+/* ===== 9. Tabs & Viewport Preview ===== */
 button[data-baseweb="tab"] {
     font-size: 0.81rem !important;
     font-weight: 600 !important;
     padding: 0.42rem 0.78rem !important;
+    background: transparent !important;
+}
+button[data-baseweb="tab"] p,
+button[data-baseweb="tab"] span {
     color: var(--studio-muted) !important;
 }
 button[data-baseweb="tab"][aria-selected="true"] {
-    color: var(--studio-gold) !important;
     border-bottom-color: var(--studio-gold) !important;
 }
+button[data-baseweb="tab"][aria-selected="true"] p,
+button[data-baseweb="tab"][aria-selected="true"] span {
+    color: var(--studio-gold) !important;
+}
 
-/* Checkerboard background behind transparent RGBA previews */
 [data-testid="stImage"] img {
     border-radius: 6px;
     border: 1px solid var(--studio-border);
@@ -248,7 +425,7 @@ button[data-baseweb="tab"][aria-selected="true"] {
     font-weight: 700;
     letter-spacing: 0.08em;
     text-transform: uppercase;
-    color: var(--studio-gold);
+    color: var(--studio-gold) !important;
     margin-bottom: 0.35rem;
 }
 </style>
